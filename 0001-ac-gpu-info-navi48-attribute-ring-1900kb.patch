@@ -1,0 +1,13 @@
+diff --git a/src/amd/common/ac_gpu_info.c b/src/amd/common/ac_gpu_info.c
+index 195ea29eebf..3737459019e 100644
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -1795,7 +1795,7 @@ ac_query_gpu_info(int fd, void *dev_p, struct radeon_info *info,
+           * - 1400 is the best for <=4 varyings.
+           * - 1900 is the best for >=6 varyings.
+           */
+-         info->attribute_ring_size_per_se = 1400 * 1024;
++         info->attribute_ring_size_per_se = 1900 * 1024;
+       } else if (info->l3_cache_size_mb) {
+          info->attribute_ring_size_per_se = 1400 * 1024;
+       } else {

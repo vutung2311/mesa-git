@@ -1,0 +1,102 @@
+diff --git a/src/gallium/drivers/radeonsi/mm/radeon_vcn_enc.c b/src/gallium/drivers/radeonsi/mm/radeon_vcn_enc.c
+index cfb8f6c40d7..674fb96a9c7 100644
+--- a/src/gallium/drivers/radeonsi/mm/radeon_vcn_enc.c
++++ b/src/gallium/drivers/radeonsi/mm/radeon_vcn_enc.c
+@@ -1774,6 +1774,40 @@ static uint32_t radeon_vcn_enc_encode_av1_header(struct radeon_encoder *enc,
+    }
+ }
+ 
++static bool radeon_vcn_enc_is_trailing_header(bool is_h264, bool is_hevc,
++                                              const struct pipe_enc_raw_header *header)
++{
++   if (is_h264)
++      return header->type == 10 || /* End of sequence */
++             header->type == 11 || /* End of stream */
++             header->type == 12;   /* Filler data */
++   if (is_hevc)
++      return header->type == 36 || /* EOS */
++             header->type == 37 || /* EOB */
++             header->type == 38 || /* Filler data */
++             header->type == 40;   /* Suffix SEI */
++   return false;
++}
++
++static void radeon_vcn_enc_append_header_segment(struct radeon_encoder *enc,
++                                                 bool is_h264, bool is_hevc, bool is_av1,
++                                                 struct pipe_enc_raw_header *header,
++                                                 struct rvcn_enc_feedback_data *data,
++                                                 uint8_t *ptr, unsigned *offset)
++{
++   unsigned size = 0;
++   if (is_h264)
++      size = radeon_vcn_enc_encode_h264_header(enc, header, ptr + *offset);
++   else if (is_hevc)
++      size = radeon_vcn_enc_encode_hevc_header(enc, header, ptr + *offset);
++   else if (is_av1)
++      size = radeon_vcn_enc_encode_av1_header(enc, header, ptr + *offset);
++   data->segments[data->num_segments].size = size;
++   data->segments[data->num_segments].offset = *offset;
++   *offset += size;
++   data->num_segments++;
++}
++
+ static void *radeon_vcn_enc_encode_headers(struct radeon_encoder *enc)
+ {
+    const bool is_h264 = u_reduce_video_profile(enc->base.profile) == PIPE_VIDEO_FORMAT_MPEG4_AVC;
+@@ -1818,25 +1852,25 @@ static void *radeon_vcn_enc_encode_headers(struct radeon_encoder *enc)
+    unsigned offset = 0;
+    struct rvcn_enc_output_unit_segment *slice_segment = NULL;
+ 
++   /* 1. Emit all prefix/parameter-set headers (AUD, VPS, SPS, PPS, SEI, etc.) first. */
+    util_dynarray_foreach(headers, struct pipe_enc_raw_header, header) {
+-      if (header->is_slice) {
+-         if (slice_segment)
+-            continue;
+-         slice_segment = &data->segments[data->num_segments];
+-         slice_segment->is_slice = true;
+-      } else {
+-         unsigned size = 0;
+-         if (is_h264)
+-            size = radeon_vcn_enc_encode_h264_header(enc, header, ptr + offset);
+-         else if (is_hevc)
+-            size = radeon_vcn_enc_encode_hevc_header(enc, header, ptr + offset);
+-         else if (is_av1)
+-            size = radeon_vcn_enc_encode_av1_header(enc, header, ptr + offset);
+-         data->segments[data->num_segments].size = size;
+-         data->segments[data->num_segments].offset = offset;
+-         offset += size;
+-      }
+-      data->num_segments++;
++      if (header->is_slice || radeon_vcn_enc_is_trailing_header(is_h264, is_hevc, header))
++         continue;
++      radeon_vcn_enc_append_header_segment(enc, is_h264, is_hevc, is_av1,
++                                           header, data, ptr, &offset);
++   }
++
++   /* 2. Place the coded slice segment after all prefix/parameter-set headers. */
++   slice_segment = &data->segments[data->num_segments++];
++   slice_segment->is_slice = true;
++
++   /* 3. Emit any trailing headers (EOSeq, EOStream, Filler, Suffix SEI) after slice,
++    *    writing their bytes before enc->bs_offset so HW bitstream never overlaps them. */
++   util_dynarray_foreach(headers, struct pipe_enc_raw_header, header) {
++      if (header->is_slice || !radeon_vcn_enc_is_trailing_header(is_h264, is_hevc, header))
++         continue;
++      radeon_vcn_enc_append_header_segment(enc, is_h264, is_hevc, is_av1,
++                                           header, data, ptr, &offset);
+    }
+ 
+    enc->bs_offset = align(offset, 16);
+diff --git a/src/gallium/drivers/radeonsi/mm/si_mm_screen.c b/src/gallium/drivers/radeonsi/mm/si_mm_screen.c
+index 4aa6be7d697..b81e9bf005f 100644
+--- a/src/gallium/drivers/radeonsi/mm/si_mm_screen.c
++++ b/src/gallium/drivers/radeonsi/mm/si_mm_screen.c
+@@ -266,7 +266,7 @@ static int si_video_get_param(struct pipe_screen *screen, enum pipe_video_profil
+                PIPE_VIDEO_CAP_ENC_AV1_INTERPOLATION_FILTER_EIGHT_TAP_SHARP |
+                PIPE_VIDEO_CAP_ENC_AV1_INTERPOLATION_FILTER_BILINEAR |
+                PIPE_VIDEO_CAP_ENC_AV1_INTERPOLATION_FILTER_SWITCHABLE;
+-            attrib_ext1.bits.min_segid_block_size_accepted = 0;
++            attrib_ext1.bits.min_segid_block_size_accepted = 16;
+             attrib_ext1.bits.segment_feature_support = 0;
+          }
+          return attrib_ext1.value;
