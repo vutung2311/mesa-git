@@ -1,0 +1,70 @@
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
+@@ -981,13 +981,16 @@
+                         struct ac_cmdbuf **initial_preamble_array, unsigned num_initial_preambles,
+                         struct ac_cmdbuf **continue_preamble_array, unsigned num_continue_preambles,
+                         struct ac_cmdbuf **postamble_array, unsigned num_postambles, unsigned *rnum_handles,
+-                        struct drm_amdgpu_bo_list_entry **rhandles)
++                        struct drm_amdgpu_bo_list_entry **rhandles,
++                        struct drm_amdgpu_bo_list_entry *stack_handles, unsigned stack_handles_count)
+ {
+    struct drm_amdgpu_bo_list_entry *handles = NULL;
+    unsigned num_handles = 0;
+ 
+    if (ws->debug_all_bos) {
+-      handles = malloc(sizeof(handles[0]) * ws->global_bo_list.count);
++      handles = ws->global_bo_list.count <= stack_handles_count
++                   ? stack_handles
++                   : malloc(sizeof(handles[0]) * ws->global_bo_list.count);
+       if (!handles)
+          return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+@@ -998,7 +1001,9 @@
+       if (cs->num_buffers == 0)
+          return VK_SUCCESS;
+ 
+-      handles = malloc(sizeof(handles[0]) * cs->num_buffers);
++      handles = cs->num_buffers <= stack_handles_count
++                   ? stack_handles
++                   : malloc(sizeof(handles[0]) * cs->num_buffers);
+       if (!handles)
+          return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+@@ -1014,7 +1019,9 @@
+       if (total_buffer_count == 0)
+          return VK_SUCCESS;
+ 
+-      handles = malloc(sizeof(handles[0]) * total_buffer_count);
++      handles = total_buffer_count <= stack_handles_count
++                   ? stack_handles
++                   : malloc(sizeof(handles[0]) * total_buffer_count);
+       if (!handles)
+          return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+@@ -1082,6 +1089,7 @@
+    if (!ibs)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
++   struct drm_amdgpu_bo_list_entry handles_stack[64];
+    struct drm_amdgpu_bo_list_entry *handles = NULL;
+    unsigned num_handles = 0;
+ 
+@@ -1089,7 +1097,7 @@
+ 
+    result = radv_amdgpu_get_bo_list(ws, &cs_array[0], cs_count, initial_preamble_cs, initial_preamble_count,
+                                     continue_preamble_cs, continue_preamble_count, postamble_cs, postamble_count,
+-                                    &num_handles, &handles);
++                                    &num_handles, &handles, handles_stack, ARRAY_SIZE(handles_stack));
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
+@@ -1222,7 +1230,8 @@
+    radv_assign_last_submit(ctx, &request);
+ 
+ fail:
+-   free(handles);
++   if (handles != handles_stack)
++      free(handles);
+    u_rwlock_rdunlock(&ws->global_bo_list.lock);
+    STACK_ARRAY_FINISH(ibs);
+    return result;
