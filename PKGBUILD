@@ -139,6 +139,10 @@ b2sums=('SKIP'
 options=(!lto !debug)
 # lto and debug are disabled manually through meson -D flags, but it feels cleaner to also list them here.
 
+# Opt-in Profile-Guided Optimization (set _use_pgo=yes and optionally _pgo_train_cmd="...")
+: "${_use_pgo:=no}"
+: "${_pgo_train_cmd:=}"
+
 # Rust crates for NVK, used as Meson subprojects
 declare -A _crates=(
   proc-macro2     1.0.86
@@ -326,9 +330,53 @@ build () {
     # Inject subproject packages so meson won't re-download them
     export MESON_PACKAGE_CACHE_DIR="$srcdir"
 
-    meson setup mesa _build "${meson_options[@]}"
-    meson configure --no-pager _build
-    ninja $NINJAFLAGS -C _build
+    if [[ "$_use_pgo" == "yes" ]]; then
+        # Use GCC-only PGO flags so Meson does not instrument Rust targets (nouveau/rusticl)
+        # with incompatible __llvm_profile_* symbols when linking with GCC/libgcov.
+        local _pgo_dir="${srcdir}/pgo-data"
+        rm -rf "$_pgo_dir"
+        mkdir -p "$_pgo_dir"
+
+        local _base_cflags="$CFLAGS -fno-semantic-interposition"
+        local _base_cxxflags="$CXXFLAGS -fno-semantic-interposition"
+        local _base_ldflags="$LDFLAGS"
+
+        echo "==> PGO pass 1/2: configuring and building GCC-instrumented Mesa..."
+        CFLAGS="$_base_cflags -fprofile-generate=${_pgo_dir}" \
+        CXXFLAGS="$_base_cxxflags -fprofile-generate=${_pgo_dir}" \
+        LDFLAGS="$_base_ldflags -fprofile-generate=${_pgo_dir}" \
+        meson setup mesa _build "${meson_options[@]}"
+        meson configure --no-pager _build
+        ninja $NINJAFLAGS -C _build
+
+        echo "==> PGO training pass..."
+        local _train_icd="${srcdir}/_build/src/amd/vulkan/radeon_devenv_icd.x86_64.json"
+        if [[ -n "$_pgo_train_cmd" ]]; then
+            VK_ICD_FILENAMES="$_train_icd" MESA_SHADER_CACHE_DISABLE=true bash -c "$_pgo_train_cmd"
+        else
+            VK_ICD_FILENAMES="$_train_icd" MESA_SHADER_CACHE_DISABLE=true vulkaninfo --summary >/dev/null || true
+        fi
+
+        local _gcda_count
+        _gcda_count=$(find "$_pgo_dir" -name '*.gcda' | wc -l)
+        echo "==> PGO training generated ${_gcda_count} .gcda files"
+        if [[ "$_gcda_count" -eq 0 ]]; then
+            echo "ERROR: PGO training generated 0 .gcda files!" >&2
+            return 1
+        fi
+
+        echo "==> PGO pass 2/2: rebuilding with -fprofile-use..."
+        rm -rf _build
+        CFLAGS="$_base_cflags -fprofile-use=${_pgo_dir} -fprofile-correction -Wno-missing-profile" \
+        CXXFLAGS="$_base_cxxflags -fprofile-use=${_pgo_dir} -fprofile-correction -Wno-missing-profile" \
+        LDFLAGS="$_base_ldflags" \
+        meson setup mesa _build "${meson_options[@]}"
+        CCACHE_DISABLE=1 ninja $NINJAFLAGS -C _build
+    else
+        meson setup mesa _build "${meson_options[@]}"
+        meson configure --no-pager _build
+        ninja $NINJAFLAGS -C _build
+    fi
 }
 
 package() {
